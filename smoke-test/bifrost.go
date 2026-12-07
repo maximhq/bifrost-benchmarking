@@ -42,7 +42,16 @@ func authHeader(cfg *Config) (string, string) {
 	return name, value
 }
 
+// maxManagementBody caps what the client reads from a management response.
+const maxManagementBody = 1 << 20
+
 func (c *bifrostClient) do(ctx context.Context, method, path string, payload any) (int, []byte, error) {
+	return c.doLimit(ctx, method, path, payload, maxManagementBody)
+}
+
+// doLimit is do with a cap of limit bytes on the response body. A body that
+// reaches the cap is an error, since a truncated body would not parse.
+func (c *bifrostClient) doLimit(ctx context.Context, method, path string, payload any, limit int64) (int, []byte, error) {
 	var body io.Reader
 	if payload != nil {
 		b, err := json.Marshal(payload)
@@ -66,7 +75,10 @@ func (c *bifrostClient) do(ctx context.Context, method, path string, payload any
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err == nil && int64(len(data)) > limit {
+		err = fmt.Errorf("%s %s: response is larger than %d MiB", method, strings.SplitN(path, "?", 2)[0], limit>>20)
+	}
 	return resp.StatusCode, data, err
 }
 

@@ -66,6 +66,7 @@ var errVirtualKeyRequired = errors.New("Bifrost requires a virtual key on infere
 func verifyProviders(ctx context.Context, cfg *Config, providers []*Provider, client *http.Client) error {
 	endpoint := cfg.BifrostURL + "/v1/chat/completions"
 	headers := inferenceHeaders(cfg)
+	headers.Set("User-Agent", verifyUserAgent)
 	for _, p := range providers {
 		deadline := time.Now().Add(time.Duration(cfg.VerifyTimeoutSeconds) * time.Second)
 		for {
@@ -162,14 +163,16 @@ func (s *stats) add(r *vegeta.Result) {
 func ok(r *vegeta.Result) bool { return r.Error == "" && r.Code >= 200 && r.Code < 300 }
 
 // runLoad gives each provider its own attacker at rate/n requests per second, so
-// results stay attributable to a provider.
-func runLoad(ctx context.Context, cfg *Config, providers []*Provider, client *http.Client) ([]*stats, *stats) {
+// results stay attributable to a provider. Every request carries userAgent, which
+// marks the run in Bifrost's request logs.
+func runLoad(ctx context.Context, cfg *Config, providers []*Provider, client *http.Client, userAgent string) ([]*stats, *stats) {
 	n := len(providers)
 	duration := time.Duration(cfg.DurationSeconds) * time.Second
 	// Freq hits every n seconds is Freq/n hits per second, without integer rounding.
 	pacer := vegeta.ConstantPacer{Freq: cfg.Rate, Per: time.Duration(n) * time.Second}
 	endpoint := cfg.BifrostURL + "/v1/chat/completions"
 	headers := inferenceHeaders(cfg)
+	headers.Set("User-Agent", userAgent)
 
 	type sample struct {
 		i int
@@ -266,6 +269,8 @@ type providerResult struct {
 	LatencyMs      latencyMs      `json:"latency_ms"`
 	StatusCodes    map[string]int `json:"status_codes"`
 	Errors         map[string]int `json:"errors,omitempty"`
+	// Bifrost is Bifrost's own timing of the same requests, from its request logs.
+	Bifrost *bifrostTiming `json:"bifrost,omitempty"`
 }
 
 type report struct {
@@ -280,6 +285,8 @@ type report struct {
 	Failures          []string         `json:"failures,omitempty"`
 	Providers         []providerResult `json:"providers"`
 	Overall           providerResult   `json:"overall"`
+	// BifrostTimingsNote says why Bifrost's own timings are missing, when they are.
+	BifrostTimingsNote string `json:"bifrost_timings_note,omitempty"`
 }
 
 func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
@@ -339,6 +346,15 @@ func buildReport(cfg *Config, providers []*Provider, perProvider []*stats, overa
 	return rep
 }
 
+// attachBifrostTimings adds Bifrost's own timings, keyed by provider name with ""
+// for all providers, to the report.
+func (rep *report) attachBifrostTimings(timings map[string]*bifrostTiming) {
+	for i := range rep.Providers {
+		rep.Providers[i].Bifrost = timings[rep.Providers[i].Provider]
+	}
+	rep.Overall.Bifrost = timings[""]
+}
+
 func printReport(cfg *Config, providers []*Provider, rep *report) {
 	step("Results")
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', tabwriter.AlignRight)
@@ -356,6 +372,9 @@ func printReport(cfg *Config, providers []*Provider, rep *report) {
 		row(rep.Overall)
 	}
 	w.Flush()
+	fmt.Println("    latency as the load generator sees it, including the network to Bifrost")
+
+	printBifrostTimings(rep)
 
 	for _, r := range rep.Providers {
 		if len(r.Errors) == 0 {
@@ -392,6 +411,42 @@ func printReport(cfg *Config, providers []*Provider, rep *report) {
 				return
 			}
 		}
+	}
+}
+
+func printBifrostTimings(rep *report) {
+	step("Measured by Bifrost (from its request logs)")
+	if rep.Overall.Bifrost == nil {
+		detail("%s", rep.BifrostTimingsNote)
+		return
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', tabwriter.AlignRight)
+	fmt.Fprintln(w, "provider\tlogged\toverhead p50\tp90\tp99\tmax\tupstream p50\ttotal p50\t")
+	row := func(r providerResult) {
+		b := r.Bifrost
+		if b == nil {
+			b = &bifrostTiming{}
+		}
+		o := b.OverheadMs
+		fmt.Fprintf(w, "%s\t%d\t%.3fms\t%.3fms\t%.3fms\t%.3fms\t%.3fms\t%.3fms\t\n",
+			r.Provider, b.Logged, o.P50, o.P90, o.P99, o.Max, b.UpstreamMs.P50, b.TotalMs.P50)
+	}
+	for _, r := range rep.Providers {
+		row(r)
+	}
+	if len(rep.Providers) > 1 {
+		row(rep.Overall)
+	}
+	w.Flush()
+	fmt.Println("    overhead: Bifrost's own time, total minus the time spent waiting on the mocker (upstream);")
+	fmt.Println("    it leaves out the network to the load generator and to the mocker")
+	for _, r := range rep.Providers {
+		if r.Bifrost != nil && uint64(r.Bifrost.Logged) < r.Requests {
+			detail("%s: %d of %d requests logged with timings", r.Provider, r.Bifrost.Logged, r.Requests)
+		}
+	}
+	if n := rep.Overall.Bifrost.Retried; n > 0 {
+		detail("%d request(s) were retried; the wait between attempts counts as overhead, so measure overhead with -max-retries 0", n)
 	}
 }
 

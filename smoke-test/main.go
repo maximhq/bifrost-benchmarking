@@ -165,6 +165,7 @@ type Config struct {
 	RequestTimeoutSeconds int            `json:"request_timeout_seconds"`
 	MinSuccessPercent     float64        `json:"min_success_percent"`
 	KeepProviders         bool           `json:"keep_providers"`
+	BifrostLogs           bool           `json:"bifrost_logs"`
 	Output                string         `json:"output"`
 
 	// Secrets come from flags or the environment only, never from the config file.
@@ -208,6 +209,7 @@ func loadConfig(args []string) (*Config, error) {
 		requestTimeout  = fs.Int("request-timeout", 60, "client timeout per request, seconds")
 		minSuccess      = fs.Float64("min-success", 99, "minimum success percentage per provider for the test to pass")
 		keep            = fs.Bool("keep", false, "leave the providers in Bifrost after the run (mockers still stop)")
+		noBifrostLogs   = fs.Bool("no-bifrost-logs", false, "skip reading Bifrost's own timings (overhead, upstream) from its request logs")
 		output          = fs.String("output", "smoke-results.json", "where to write the JSON report (empty to skip)")
 	)
 	fs.Usage = func() {
@@ -282,6 +284,8 @@ func loadConfig(args []string) (*Config, error) {
 			cfg.MinSuccessPercent = *minSuccess
 		case "keep":
 			cfg.KeepProviders = *keep
+		case "no-bifrost-logs":
+			cfg.BifrostLogs = !*noBifrostLogs
 		case "output":
 			cfg.Output = *output
 		}
@@ -684,8 +688,27 @@ func run() (code int) {
 	}
 	warnCapacity(cfg, providers)
 	step("Load: %d req/s for %ds across %d provider(s)", cfg.Rate, cfg.DurationSeconds, len(providers))
-	perProvider, overall := runLoad(ctx, cfg, providers, client)
+	userAgent := loadUserAgent(cfg.ProviderPrefix)
+	loadStart := time.Now()
+	perProvider, overall := runLoad(ctx, cfg, providers, client, userAgent)
+	loadEnd := time.Now()
 	rep := buildReport(cfg, providers, perProvider, overall, ctx.Err() != nil)
+	switch {
+	case !cfg.BifrostLogs:
+		rep.BifrostTimingsNote = "skipped (-no-bifrost-logs)"
+	case rep.Interrupted:
+		rep.BifrostTimingsNote = "skipped: the run was interrupted"
+	case overall.metrics.Requests == 0:
+		rep.BifrostTimingsNote = "no requests were sent"
+	default:
+		step("Reading Bifrost's request logs")
+		timings, err := collectBifrostTimings(ctx, bf, providers, userAgent, loadStart, loadEnd, int(overall.metrics.Requests))
+		if err != nil {
+			rep.BifrostTimingsNote = "not available: " + err.Error()
+		} else {
+			rep.attachBifrostTimings(timings)
+		}
+	}
 	printReport(cfg, providers, rep)
 	if cfg.Output != "" {
 		if err := writeReport(cfg.Output, rep); err != nil {

@@ -8,8 +8,9 @@ It runs these steps:
 2. Builds the [mocker](../mocker/README.md) and starts one mocker per provider on this machine.
 3. Registers each mocker in Bifrost as a custom OpenAI-compatible provider (`smoke-mock-1`, `smoke-mock-2`, …) with the number of keys you asked for.
 4. Sends one request per provider through Bifrost and waits until each one answers. If Bifrost requires a virtual key and you didn't pass one, it creates a temporary key that covers only the smoke providers.
-5. Sends constant-rate load, split evenly across the providers, then prints latency and success per provider and writes a JSON report.
-6. Removes the providers and the temporary virtual key, then stops the mockers. Ctrl-C also cleans up.
+5. Sends constant-rate load, split evenly across the providers, then prints latency and success per provider.
+6. Reads Bifrost's own timing of the same requests from its request logs, prints its overhead per provider and writes a JSON report.
+7. Removes the providers and the temporary virtual key, then stops the mockers. Ctrl-C also cleans up.
 
 Exit code: `0` pass, `1` fail, `2` bad flags or config, `130` interrupted.
 
@@ -47,21 +48,55 @@ Sample output:
 ```
 ==> Results
       provider  mocker ms  requests  success  rate/s   ok/s      mean       p50       p90       p99       max
-  smoke-mock-1         20       600  100.00%    50.1   50.0   22.71ms   22.67ms   23.45ms   25.14ms   27.64ms
-  smoke-mock-2     100:20       600  100.00%    50.1   49.7  103.19ms  102.79ms  119.84ms  123.00ms  123.98ms
-  smoke-mock-3        250       600  100.00%    50.1   49.1  253.63ms  253.59ms  254.57ms  255.48ms  257.07ms
-           all                 1800  100.00%   150.3  147.2  126.51ms  102.81ms  253.98ms  255.06ms  257.07ms
+  smoke-mock-1          0       500  100.00%    50.1   50.1    2.55ms    2.41ms    3.59ms    9.41ms   28.53ms
+  smoke-mock-2         20       500  100.00%    50.1   50.0   23.01ms   22.71ms   23.98ms   32.17ms   56.86ms
+  smoke-mock-3     100:20       500  100.00%    50.1   49.6  102.37ms  101.68ms  119.16ms  123.04ms  132.01ms
+           all                 1500  100.00%   150.3  148.8   42.64ms   22.71ms  111.22ms  122.09ms  132.01ms
+    latency as the load generator sees it, including the network to Bifrost
+
+==> Measured by Bifrost (from its request logs)
+      provider  logged  overhead p50      p90      p99       max  upstream p50  total p50
+  smoke-mock-1     500       1.147ms  1.824ms  2.936ms   8.635ms       0.362ms    1.556ms
+  smoke-mock-2     500       1.194ms  1.836ms  3.953ms  13.717ms      20.630ms   21.893ms
+  smoke-mock-3     500       1.332ms  1.923ms  2.917ms   8.771ms      99.141ms  100.575ms
+           all    1500       1.220ms  1.863ms  3.793ms  13.717ms      20.630ms   21.893ms
+    overhead: Bifrost's own time, total minus the time spent waiting on the mocker (upstream);
+    it leaves out the network to the load generator and to the mocker
 
 PASS: every provider succeeded on at least 99.00% of requests
 ```
 
-When a provider has a fixed latency L, its p50 minus L is roughly Bifrost's overhead, plus the network and the load generator.
+## Reading the results
+
+The two tables measure the same requests from two sides.
+
+**Results** is what the load generator sees: from sending a request to reading the whole response, failed requests included. It counts everything between the client and the mocker, including the network to Bifrost. Percentiles come from Vegeta's streaming estimator.
+
+**Measured by Bifrost** comes from Bifrost's request logs (`GET /api/logs`), which record three timings per request:
+
+| Column | Meaning |
+| --- | --- |
+| total | Bifrost's own wall-clock time for the request |
+| upstream | time Bifrost spent waiting on the provider, summed over every attempt; this covers the network to the mocker and the mocker's latency |
+| overhead | total minus upstream: Bifrost's own processing |
+
+These percentiles are exact, computed from every logged request. The load requests carry the User-Agent `bifrost-smoke-test/<prefix>-<run id>`, so the test reads back only this run's requests, and you can filter for them in Bifrost's logs view. The verification requests in step 4 use `bifrost-smoke-test/verify` and are left out.
+
+Compare the two tables. If the client's tail is much slower than Bifrost's total, the time went somewhere Bifrost's clock does not see: the network, connection setup, requests queued before Bifrost's handler starts, or a load generator short of CPU. Bifrost's overhead alone would hide that, so look at both.
+
+Notes:
+
+- Bifrost's overhead includes the cost of writing the request log itself.
+- When Bifrost retries a request, the wait between attempts counts as overhead. The test reports how many requests were retried. Measure overhead with `-max-retries 0`, which is the default.
+- Bifrost writes logs asynchronously. The test waits until every request is logged, or the count stops growing, for up to 2 minutes.
+- Bifrost's timings need Bifrost v2.0.0 or later with logging on, which is the default. Without them the test still runs and passes or fails on the client's results. Skip the logs with `-no-bifrost-logs`.
 
 ## Requirements
 
 - Go 1.24+ on the machine that runs the test, to build the mocker. To skip the build, pass a prebuilt binary with `-mocker-bin`.
 - A Bifrost release that supports custom providers. The test stops with a clear message on builds that don't.
 - A network path from Bifrost to the mockers (see below).
+- For Bifrost's own timings: Bifrost v2.0.0 or later with logging on (the default). They are optional.
 
 ## Where the mockers run
 
@@ -126,12 +161,13 @@ Each key gets its own setting through the mocker's per-key flags. Keys of one pr
 | `-request-timeout` | 60 | client timeout per request, in seconds |
 | `-min-success` | 99 | minimum success percentage per provider for a pass |
 | `-keep` | false | leave the providers in Bifrost after the run (the mockers still stop) |
+| `-no-bifrost-logs` | false | skip reading Bifrost's own timings from its request logs |
 | `-output` | smoke-results.json | JSON report path; empty to skip |
 | `-config` | | JSON config file |
 
 ## Config file
 
-Settings are applied in this order, each overriding the one before: flag defaults, then the config file, then flags given on the command line. The file uses snake_case names: `rate`, `duration_seconds`, `provider_count`, `provider_latencies_ms`, `verify_timeout_seconds`, `min_success_percent`, `keep_providers`, `output`, `api_key_header`, `inference_auth` and `mocker` (`bin`, `dir`, `bind`, `host`, `base_port`).
+Settings are applied in this order, each overriding the one before: flag defaults, then the config file, then flags given on the command line. The file uses snake_case names: `rate`, `duration_seconds`, `provider_count`, `provider_latencies_ms`, `verify_timeout_seconds`, `min_success_percent`, `keep_providers`, `bifrost_logs`, `output`, `api_key_header`, `inference_auth` and `mocker` (`bin`, `dir`, `bind`, `host`, `base_port`).
 
 `defaults` applies to every provider. `providers` lists the providers one by one, and any field a provider leaves out falls back to `defaults`. When the file lists providers, `provider_count` is ignored.
 
