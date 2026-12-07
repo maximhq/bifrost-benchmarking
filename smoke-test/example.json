@@ -1,0 +1,32 @@
+{
+  "bifrost_url": "http://localhost:8080",
+  "rate": 200,
+  "duration_seconds": 60,
+  "model": "gpt-4o-mini",
+  "defaults": {
+    "keys": 2,
+    "latency_ms": 100,
+    "concurrency": 1000,
+    "buffer_size": 5000,
+    "timeout_seconds": 30,
+    "max_retries": 0
+  },
+  "providers": [
+    { "name": "fast", "latency_ms": 20 },
+    { "name": "jittery", "keys": 3, "latency_ms": "150:50" },
+    {
+      "name": "mixed-keys",
+      "keys": 3,
+      "key_latencies_ms": [50, "200:20", "100:300:500:1500"],
+      "key_weights": [2, 1, 1]
+    },
+    {
+      "name": "flaky",
+      "latency_ms": 80,
+      "key_failure_percents": [0, 5],
+      "max_retries": 2
+    }
+  ],
+  "mocker": { "bind": "127.0.0.1", "base_port": 9100 },
+  "min_success_percent": 99
+}
