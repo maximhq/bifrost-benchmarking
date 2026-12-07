@@ -5,6 +5,7 @@ myenv
 .DS_Store
 *.json
 !mcp-code-mode-benchmark/**/*.json
+!smoke-test/example.json
 mcp-code-mode-benchmark/runs/
 test-*.pdf
 10mbprompt.txt

@@ -9,6 +9,7 @@ Benchmarking and load-testing tools for [Bifrost](https://github.com/maximhq/bif
 | [`benchmark.go`](#gateway-benchmark-benchmarkgo) (this directory) | Gateway comparison benchmark built on Vegeta | Compare Bifrost against LiteLLM, Portkey, or raw OpenAI — latency percentiles, throughput, and server memory usage |
 | [`hitter/`](hitter/README.md) | Standalone load generator for chat completions | Load-test a single Bifrost deployment with realistic traffic: multiple models/providers, streaming, virtual keys, PDF attachments |
 | [`mocker/`](mocker/README.md) | Mock LLM provider server (fasthttp) | Simulate OpenAI / Anthropic / Gemini / Bedrock endpoints with configurable latency, failures, and rate limits — no API costs, no provider noise |
+| [`smoke-test/`](smoke-test/README.md) | End-to-end setup and load test for a running Bifrost | Point it at any Bifrost instance: it starts mockers, registers them as providers with per-provider and per-key latency, verifies routing, runs load at a set RPS, and cleans up |
 | [`mcp-code-mode-benchmark/`](mcp-code-mode-benchmark/README.md) | MCP Code Mode benchmark (Python) | Reproduce our token/latency/pass-rate numbers for [Bifrost's MCP Code Mode](https://docs.getbifrost.ai/mcp/code-mode) |
 | [`model-routing-benchmark/`](model-routing-benchmark/README.md) | Bifrost model-routing benchmarks | Compare fixed Opus 5.5, Bifrost JEV, LiteLLM heuristic v2, and Bifrost semantic routing on Terminal-Bench 2.1 and RouterArena |
 
@@ -167,6 +168,7 @@ benchmark.go              # gateway comparison benchmark (documented above)
 pkg/concurrent/           # semaphore-based concurrency engine for -users mode
 hitter/                   # load generator for Bifrost — see hitter/README.md
 mocker/                   # mock LLM provider server — see mocker/README.md
+smoke-test/               # end-to-end setup + load test against a running Bifrost — see smoke-test/README.md
 mcp-code-mode-benchmark/  # MCP Code Mode benchmark — see its README.md
 model-routing-benchmark/  # model-routing reports and runners, organized by benchmark
   terminal-bench/         # Terminal-Bench 2.1 results and 77-task runner
